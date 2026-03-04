@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>我的花園世界-任務管理</title>
+    <style>
+        :root { --bg-color: #f0f2f5; --card-bg: #ffffff; --complete-red: #ff4d4f; --reserve-yellow: #ffc107; --primary-blue: #007bff; }
+        body { font-family: "Microsoft JhengHei", sans-serif; background-color: var(--bg-color); margin: 0; padding: 15px; display: flex; flex-direction: column; align-items: center; }
+        
+        /* 左上角即時時間 */
+        #system-clock { position: fixed; top: 10px; left: 10px; font-size: 13px; font-weight: bold; color: white; background: var(--primary-blue); padding: 5px 10px; border-radius: 5px; z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
+
+        .grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; width: 100%; max-width: 1000px; margin-top: 40px; }
+        @media (max-width: 600px) { .grid-container { grid-template-columns: repeat(3, 1fr); gap: 6px; } }
+        
+        .grid-item { background: var(--card-bg); border: 1px solid #ddd; border-radius: 8px; position: relative; padding: 12px 6px; display: flex; flex-direction: column; min-height: 230px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .item-number { position: absolute; top: 0; right: 0; background-color: #f0f0f0; color: #888888; font-size: 16px; font-weight: 900; padding: 2px 8px; border-radius: 0 8px 0 8px; z-index: 3; }
+        .task-name { font-weight: bold; color: #444; font-size: 13px; text-align: center; margin-top: 20px; min-height: 32px; display: flex; align-items: center; justify-content: center; }
+        .assignee { font-size: 11px; color: #666; text-align: center; margin-bottom: 5px; font-weight: bold; }
+        
+        /* 歷史紀錄區塊 */
+        .history-section { font-size: 9px; color: #777; background: #fdfdfd; border-radius: 4px; padding: 5px; margin-top: auto; border-top: 1px solid #eee; min-height: 85px; }
+        .history-title { font-weight: bold; color: #444; font-size: 10px; display: block; margin-bottom: 3px; border-bottom: 1px solid #f0f0f0; }
+        .log-entry { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; border-bottom: 1px inset #f9f9f9; }
+        .log-reserve { color: #d68a00; }
+        .log-complete { color: #28a745; font-weight: bold; }
+
+        .complete-stamp { position: absolute; color: var(--complete-red); font-weight: 900; font-size: 16px; border: 2px solid var(--complete-red); padding: 2px 5px; border-radius: 4px; transform: rotate(15deg); display: none; z-index: 2; background: rgba(255,255,255,0.8); left: 10px; top: 45px; pointer-events: none; }
+        
+        .button-group { display: flex; gap: 3px; margin-top: 5px; }
+        .btn { flex: 1; border: none; padding: 6px 0; border-radius: 4px; color: white; font-size: 10px; font-weight: bold; cursor: pointer; }
+        .btn-reserve { background: var(--reserve-yellow); color: #333; }
+        .btn-complete { background: #28a745; }
+        
+        /* 彈窗 */
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 100; }
+        .modal { display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 20px; border-radius: 15px; width: 85%; max-width: 300px; z-index: 101; }
+        .search-input { width: 100%; padding: 10px; margin-bottom: 10px; border: 2px solid var(--primary-blue); border-radius: 8px; box-sizing: border-box; }
+        select { width: 100%; padding: 10px; margin-bottom: 10px; border-radius: 5px; }
+        
+        .rule-warning { color: red !important; font-weight: 900 !important; }
+    </style>
+</head>
+<body>
+
+    <div id="system-clock">載入時間...</div>
+
+    <h1>公會競賽任務管理</h1>
+    <div id="loading" style="color: blue; margin-bottom: 10px;">資料同步中...</div>
+    <div class="grid-container" id="mainGrid"></div>
+
+    <div class="modal-overlay" id="overlay" onclick="closeModal()"></div>
+    <div class="modal" id="taskModal">
+        <h3 style="margin:0 0 10px 0">認領任務</h3>
+        <input type="text" id="taskSearch" class="search-input" placeholder="🔍 搜尋任務名稱..." oninput="filterTasks()">
+        <select id="taskSelect"></select>
+        <select id="userSelect"></select>
+        <button class="btn btn-reserve" style="width:100%; padding:10px; font-size:14px" onclick="confirmTask()">確認並同步</button>
+    </div>
+
+    <script>
+        const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyT64IkZksYdYkLHFXiZu22AIV5yew5q3JuZJuRrnTp8_Iy9vVl7Jh9efFfH2G3voT8/exec";
+        let activeBoxId = null;
+        let flowerOwnersMap = {}; 
+        window.allActiveMembers = []; 
+        let allTasksBackup = [];
+
+        window.onload = () => { 
+            createGrid(); 
+            initClock();
+            initData(); 
+        };
+
+        function initClock() {
+            const update = () => {
+                const now = new Date();
+                const Y = now.getFullYear();
+                const M = (now.getMonth() + 1).toString().padStart(2, '0');
+                const D = now.getDate().toString().padStart(2, '0');
+                const h = now.getHours().toString().padStart(2, '0');
+                const m = now.getMinutes().toString().padStart(2, '0');
+                const s = now.getSeconds().toString().padStart(2, '0');
+                document.getElementById('system-clock').innerText = `${Y}/${M}/${D} ${h}:${m}:${s}`;
+            };
+            update();
+            setInterval(update, 1000);
+        }
+
+        function createGrid() {
+            const container = document.getElementById('mainGrid');
+            for (let i = 1; i <= 66; i++) {
+                const item = document.createElement('div');
+                item.className = 'grid-item';
+                item.id = `box-${i}`;
+                item.innerHTML = `
+                    <div class="item-number">${i}</div>
+                    <div class="complete-stamp" id="stamp-${i}">(已完成)</div>
+                    <div class="task-name" id="name-${i}">等待中</div>
+                    <div class="assignee" id="user-${i}">-</div>
+                    <div class="history-section">
+                        <span class="history-title">🕒 近5次紀錄</span>
+                        <div id="log-list-${i}"></div>
+                    </div>
+                    <div class="button-group">
+                        <button class="btn btn-reserve" onclick="markAction(${i}, 'reserve')">保留</button>
+                        <button class="btn btn-complete" onclick="markAction(${i}, 'complete')">完成</button>
+                    </div>`;
+                container.appendChild(item);
+                renderLogs(i);
+            }
+        }
+
+        // 歷史紀錄處理邏輯
+        function addLog(id, text, type) {
+            let logs = JSON.parse(localStorage.getItem(`logs-${id}`)) || [];
+            const time = new Date();
+            const timeStr = `${time.getMonth()+1}/${time.getDate()} ${time.getHours()}:${time.getMinutes().toString().padStart(2,'0')}`;
+            const fullText = `[${timeStr}] ${text}`;
+            
+            logs.unshift({ text: fullText, type: type }); 
+            if (logs.length > 5) logs.pop(); 
+            
+            localStorage.setItem(`logs-${id}`, JSON.stringify(logs));
+            renderLogs(id);
+        }
+
+        function renderLogs(id) {
+            const logs = JSON.parse(localStorage.getItem(`logs-${id}`)) || [];
+            const listEl = document.getElementById(`log-list-${id}`);
+            if (logs.length === 0) {
+                listEl.innerHTML = '<span style="color:#ccc">暫無紀錄</span>';
+                return;
+            }
+            listEl.innerHTML = logs.map((l, idx) => 
+                `<span class="log-entry ${l.type === 'complete' ? 'log-complete' : 'log-reserve'}">${idx+1}. ${l.text}</span>`
+            ).join('');
+        }
+
+        async function initData() {
+            try {
+                const baseRes = await fetch(SCRIPT_URL);
+                const baseData = await baseRes.json();
+                
+                const userSel = document.getElementById('userSelect');
+                const taskSel = document.getElementById('taskSelect');
+                
+                window.allActiveMembers = [];
+                if (baseData.members) {
+                    baseData.members.slice(1).forEach(r => {
+                        const name = (r[3] || r[2] || "").toString().trim();
+                        if (name !== "" && !JSON.stringify(r).includes("管理員")) {
+                            window.allActiveMembers.push({ text: name, value: name });
+                        }
+                    });
+                }
+
+                allTasksBackup = [{ text: "-- 請選擇任務 --", value: "" }];
+                ["居民任務", "顧客任務", "培養任務", "週花"].forEach(t => allTasksBackup.push({ text: t, value: t }));
+
+                if (baseData.flowers) {
+                    baseData.flowers.slice(1).forEach(r => {
+                        const flowerName = r[0]; 
+                        const rawOwners = r[3] ? r[3].toString().split(',') : [];
+                        const uniqueOwners = [...new Set(rawOwners.map(n => n.trim()).filter(n => n !== ""))];
+                        if (flowerName && uniqueOwners.length > 0) {
+                            allTasksBackup.push({ text: flowerName, value: flowerName });
+                            flowerOwnersMap[flowerName] = uniqueOwners;
+                        }
+                    });
+                }
+
+                taskSel.onchange = function() {
+                    const flowerOwners = flowerOwnersMap[this.value];
+                    userSel.innerHTML = '<option value="" disabled selected>-- 選擇人員 --</option><option value="沒指定">沒指定</option>';
+                    const validNames = window.allActiveMembers.map(m => m.value);
+                    if (flowerOwners) {
+                        flowerOwners.forEach(name => { if (validNames.includes(name)) userSel.options.add(new Option(name, name)); });
+                    } else {
+                        window.allActiveMembers.forEach(m => userSel.options.add(new Option(m.text, m.value)));
+                    }
+                };
+
+                filterTasks();
+                const compRes = await fetch(`${SCRIPT_URL}?action=getCompetition`);
+                const compData = await compRes.json();
+                compData.forEach(item => updateUI(item.id, item.task, item.user, item.status));
+                document.getElementById('loading').style.display = 'none';
+            } catch(e) { console.error(e); }
+        }
+
+        function filterTasks() {
+            const keyword = document.getElementById('taskSearch').value.toLowerCase();
+            const taskSel = document.getElementById('taskSelect');
+            taskSel.innerHTML = '';
+            allTasksBackup.filter(t => t.text.toLowerCase().includes(keyword)).forEach(t => taskSel.options.add(new Option(t.text, t.value)));
+            if (taskSel.onchange) taskSel.onchange();
+        }
+
+        async function markAction(id, type) {
+            activeBoxId = id;
+            if (type === 'reserve') {
+                document.getElementById('taskSearch').value = '';
+                filterTasks();
+                document.getElementById('taskModal').style.display = 'block';
+                document.getElementById('overlay').style.display = 'block';
+            } else { 
+                addLog(id, "已點擊完成", "complete");
+                updateUI(id, null, null, '已完成');
+                await pushData(id, null, null, '已完成'); 
+            }
+        }
+
+        async function confirmTask() {
+            const t = document.getElementById('taskSelect').value;
+            const u = document.getElementById('userSelect').value;
+            if(!t || !u) return alert("請選好任務與人員");
+            addLog(activeBoxId, `${u}: ${t}`, "reserve");
+            updateUI(activeBoxId, t, u, '已保留');
+            await pushData(activeBoxId, t, u, '已保留');
+            closeModal();
+        }
+
+        function updateUI(id, task, user, status) {
+            const nameEl = document.getElementById(`name-${id}`);
+            const userEl = document.getElementById(`user-${id}`);
+            const stamp = document.getElementById(`stamp-${id}`);
+            const box = document.getElementById(`box-${id}`);
+            if (task) nameEl.innerText = task;
+            if (user) userEl.innerText = `接取：${user}`;
+            if (status === '已完成') {
+                stamp.style.display = 'block'; box.style.backgroundColor = "#f0fff4";
+            } else {
+                stamp.style.display = 'none'; box.style.backgroundColor = "#ffffff";
+            }
+        }
+
+        async function pushData(id, t, u, s) {
+            try {
+                await fetch(SCRIPT_URL, { method: "POST", body: JSON.stringify({ action: "updateCompetition", id, task: t, user: u, status: s }) });
+            } catch (e) { console.error("同步失敗"); }
+        }
+
+        function closeModal() {
+            document.getElementById('taskModal').style.display = 'none';
+            document.getElementById('overlay').style.display = 'none';
+        }
+    </script>
+</body>
+</html>
